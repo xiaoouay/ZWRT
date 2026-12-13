@@ -1,0 +1,80 @@
+name: Build ZWRT F7005MV3 Firmware
+
+# 手动触发：Actions -> Build ZWRT F7005MV3 Firmware -> Run workflow
+# 编译产物：initramfs.itb + squashfs-sysupgrade.bin，作为 artifact 提供下载
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
+          df -h .
+
+      - name: Install build dependencies
+        run: |
+          sudo apt update -y
+          sudo apt install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
+            g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure for ZTE F7005MV3
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+          EOF
+          make defconfig
+          echo "=== key config checks ==="
+          grep -E 'CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3|CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE|CONFIG_PACKAGE_kmod-zte-npu-pon|CONFIG_PACKAGE_zte-pon-tools' .config || true
+
+      - name: Download package sources
+        run: |
+          make download -j$(nproc) || make download -j1
+
+      - name: Build firmware
+        run: |
+          make -j$(nproc) || make -j1
+
+      - name: Collect and verify firmware
+        run: |
+          mkdir -p firmware
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f \
+            $ -name '*f7005mv3*sysupgrade*.bin' -o -name '*f7005mv3*initramfs*.itb' $ \
+            -exec cp -v {} firmware/ \;
+          echo "=== firmware files ==="
+          ls -lh firmware/
+          echo "=== sha256 ==="
+          sha256sum firmware/*
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZWRT-F7005MV3
+          path: firmware/
+          retention-days: 90
+          if-no-files-found: error
